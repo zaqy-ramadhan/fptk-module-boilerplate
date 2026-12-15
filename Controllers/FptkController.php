@@ -8,12 +8,15 @@ use App\Models\GeneralMaster;
 use App\Models\modules\Employee;
 use App\Models\modules\EmployeeEvaluation;
 use App\Models\modules\Fptk;
+use App\Models\modules\TApproval;
+use App\Models\modules\TApprovalLog;
 use App\Services\modules\DakarAviService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -61,25 +64,23 @@ class FptkController extends Controller
             });
         } elseif ($statusFilter === 'unprocessed' || $statusFilter === 'belum_diproses') {
             $query->where('status', 'Belum Diproses');
-        } elseif ($statusFilter === 'waiting_approval_1' || $statusFilter === 'waiting_spv') {
+        } elseif ($statusFilter === 'waiting_dept_head') {
             $query->where(function ($q) {
-                $q->where('status', 'Waiting for Approval 1')
-                    ->orWhere('status', 'like', '%spv%')
-                    ->orWhere(fn ($sq) => $sq->where('current_step', 1)->where('status', 'like', 'Waiting for%'));
-            });
-        } elseif ($statusFilter === 'waiting_approval_2' || $statusFilter === 'waiting_dept_head') {
-            $query->where(function ($q) {
-                $q->where('status', 'Waiting for Approval 2')
-                    ->orWhere('status', 'like', '%dept_head%')
+                $q->where('status', 'like', '%dept_head%')
                     ->orWhere('status', 'like', '%manager%')
-                    ->orWhere(fn ($sq) => $sq->where('current_step', 2)->where('status', 'like', 'Waiting for%'));
+                    ->orWhere('status', 'waiting_approval_dept_head');
             });
-        } elseif ($statusFilter === 'waiting_approval_3' || $statusFilter === 'waiting_hrd') {
+        } elseif ($statusFilter === 'waiting_spv') {
             $query->where(function ($q) {
-                $q->where('status', 'Waiting for Approval 3')
-                    ->orWhere('status', 'like', '%hrd%')
+                $q->where('status', 'like', '%spv%')
+                    ->orWhere('status', 'like', '%section%')
+                    ->orWhere('status', 'waiting_approval_spv');
+            });
+        } elseif ($statusFilter === 'waiting_hrd') {
+            $query->where(function ($q) {
+                $q->where('status', 'like', '%hrd%')
                     ->orWhere('status', 'like', '%director%')
-                    ->orWhere(fn ($sq) => $sq->where('current_step', 3)->where('status', 'like', 'Waiting for%'));
+                    ->orWhere('status', 'waiting_approval_hrd');
             });
         } elseif ($statusFilter === 'draft') {
             $query->where('status', 'draft');
@@ -97,9 +98,9 @@ class FptkController extends Controller
             'all_except_approved' => Fptk::where('status', '!=', 'approved')->count(),
             'from_evaluation' => Fptk::whereNotNull('evaluation_id')->count(),
             'unprocessed' => Fptk::where('status', 'Belum Diproses')->count(),
-            'waiting_approval_1' => Fptk::where('status', 'Waiting for Approval 1')->orWhere('status', 'like', '%spv%')->count(),
-            'waiting_approval_2' => Fptk::where('status', 'Waiting for Approval 2')->orWhere('status', 'like', '%dept_head%')->count(),
-            'waiting_approval_3' => Fptk::where('status', 'Waiting for Approval 3')->orWhere('status', 'like', '%hrd%')->count(),
+            'waiting_dept_head' => Fptk::where('status', 'like', '%dept_head%')->count(),
+            'waiting_spv' => Fptk::where('status', 'like', '%spv%')->count(),
+            'waiting_hrd' => Fptk::where('status', 'like', '%hrd%')->count(),
             'approved' => Fptk::where('status', 'approved')->count(),
             'rejected' => Fptk::where('status', 'rejected')->count(),
             'draft' => Fptk::where('status', 'draft')->count(),
@@ -297,7 +298,13 @@ class FptkController extends Controller
             $fptk->status = 'draft';
             $fptk->current_step = 1;
         } else {
-            $fptk->status = 'Waiting for Approval 1';
+            // First step in workflow
+            $firstStepName = strtolower($workflowApprovers[0]['role'] ?? ($workflowApprovers[0]['label'] ?? 'spv'));
+            if (str_contains($firstStepName, 'manager') || str_contains($firstStepName, 'dept')) {
+                $fptk->status = 'Waiting for Dept Head Approval';
+            } else {
+                $fptk->status = 'Waiting for SPV Approval';
+            }
             $fptk->current_step = 1;
         }
 
@@ -440,7 +447,13 @@ class FptkController extends Controller
         }
 
         if ($validated['action'] === 'submit' && ($fptk->status === 'draft' || $fptk->status === 'Belum Diproses')) {
-            $fptk->status = 'Waiting for Approval 1';
+            $workflow = $fptk->approval_workflow ?? [];
+            $firstStepName = strtolower($workflow[0]['role'] ?? ($workflow[0]['label'] ?? 'spv'));
+            if (str_contains($firstStepName, 'manager') || str_contains($firstStepName, 'dept')) {
+                $fptk->status = 'Waiting for Dept Head Approval';
+            } else {
+                $fptk->status = 'Waiting for SPV Approval';
+            }
             $fptk->current_step = 1;
 
             try {
@@ -505,7 +518,16 @@ class FptkController extends Controller
         } else {
             $nextStep = $currentStep + 1;
             $fptk->current_step = $nextStep;
-            $fptk->status = "Waiting for Approval {$nextStep}";
+            $nextApprover = $workflow[$nextStep - 1] ?? null;
+            $nextRole = strtolower($nextApprover['role'] ?? ($nextApprover['label'] ?? ''));
+
+            if (str_contains($nextRole, 'dept') || str_contains($nextRole, 'manager')) {
+                $fptk->status = 'Waiting for Dept Head Approval';
+            } elseif (str_contains($nextRole, 'hrd') || str_contains($nextRole, 'director')) {
+                $fptk->status = 'Waiting for HRD Approval';
+            } else {
+                $fptk->status = "Waiting for Step {$nextStep} Approval";
+            }
         }
 
         $fptk->save();
