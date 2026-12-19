@@ -1,20 +1,42 @@
 <script setup>
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
+import Card from '@/Components/Core/Card.vue';
+import DataTable from '@/Components/DataTable.vue';
 import SearchableSelect from '@/Components/SearchableSelect.vue';
 import ModalPopUp from '@/Components/Core/ModalPopUp.vue';
 import ApprovalLogsModal from '@/Components/Core/ApprovalLogsModal.vue';
+import Button from '@/Components/Core/Button.vue';
+import ButtonOutline from '@/Components/Core/ButtonOutline.vue';
+import TextInput from '@/Components/TextInput.vue';
+import InputLabel from '@/Components/InputLabel.vue';
 import { Head, Link, router } from '@inertiajs/vue3';
 import { ref, computed } from 'vue';
+import axios from 'axios';
 
 const props = defineProps({
     items: Object,
     filters: Object,
     statusCounts: Object,
+    formFields: { type: Array, default: () => [] },
 });
 
-const search = ref(props.filters?.search || '');
+const hasFlkIndexRoute = computed(() => {
+    try {
+        return typeof route === 'function' && route().has('admin.flks.index');
+    } catch (e) {
+        return false;
+    }
+});
+
+const hasFlkPublicLinkRoute = computed(() => {
+    try {
+        return typeof route === 'function' && route().has('admin.flks.public-link');
+    } catch (e) {
+        return false;
+    }
+});
+
 const status = ref(props.filters?.status || 'all_except_approved');
-const perPage = ref(props.filters?.per_page || 10);
 
 const statusOptions = [
     { value: 'all_except_approved', label: 'All status (except Approved)' },
@@ -29,13 +51,16 @@ const statusOptions = [
     { value: 'rejected', label: 'Rejected' },
 ];
 
-const perPageOptions = [
-    { value: 10, label: '10' },
-    { value: 25, label: '25' },
-    { value: 50, label: '50' },
-];
+// Status filter trigger
+function applyFilters() {
+    const urlParams = new URLSearchParams(window.location.search);
+    const query = Object.fromEntries(urlParams.entries());
 
-// Modal Log Approval
+    query.status = status.value || 'all_except_approved';
+    delete query.page;
+
+    router.get(route('admin.fptks.index'), query, { preserveState: true, replace: true });
+}
 const showLogsModal = ref(false);
 const selectedFptkId = ref(null);
 
@@ -63,25 +88,121 @@ function executeDelete() {
     });
 }
 
-// Filter triggers
-let searchTimer = null;
-function onSearchInput() {
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => {
-        applyFilters();
-    }, 400);
+// Modal Public Link FLK
+const showPublicLinkModal = ref(false);
+const linkFptk = ref(null);
+const linkPosition = ref('');
+const generatedLink = ref(null);
+const isGeneratingLink = ref(false);
+const linkCopied = ref(false);
+const linkError = ref('');
+const selectedFields = ref([]);
+
+const allFieldKeys = computed(() =>
+    props.formFields.flatMap((tab) => (tab.fields || []).map((field) => field.key))
+);
+
+const previewSections = computed(() =>
+    props.formFields
+        .map((tab) => ({
+            ...tab,
+            fields: (tab.fields || []).filter((field) => selectedFields.value.includes(field.key)),
+        }))
+        .filter((tab) => tab.fields.length > 0)
+);
+
+function openPublicLinkModal(item) {
+    linkFptk.value = item;
+    linkPosition.value = item?.position || '';
+    generatedLink.value = null;
+    linkCopied.value = false;
+    linkError.value = '';
+    selectedFields.value = [...allFieldKeys.value];
+    showPublicLinkModal.value = true;
 }
 
-function applyFilters() {
-    router.get(
-        route('admin.fptks.index'),
-        {
-            search: search.value || undefined,
-            status: status.value || undefined,
-            per_page: perPage.value || undefined,
-        },
-        { preserveState: true, replace: true }
-    );
+function toggleField(key) {
+    const list = selectedFields.value;
+    const idx = list.indexOf(key);
+    if (idx > -1) {
+        list.splice(idx, 1);
+    } else {
+        list.push(key);
+    }
+}
+
+function isTabFullySelected(tab) {
+    return (tab.fields || []).every((field) => selectedFields.value.includes(field.key));
+}
+
+function toggleTab(tab) {
+    const keys = (tab.fields || []).map((field) => field.key);
+    if (isTabFullySelected(tab)) {
+        selectedFields.value = selectedFields.value.filter((key) => !keys.includes(key));
+    } else {
+        selectedFields.value = [...new Set([...selectedFields.value, ...keys])];
+    }
+}
+
+function selectAllFields() {
+    selectedFields.value = [...allFieldKeys.value];
+}
+
+function clearAllFields() {
+    selectedFields.value = [];
+}
+
+function fieldPreviewHint(field) {
+    switch (field.type) {
+        case 'date':
+            return 'Input tanggal';
+        case 'select':
+            return 'Pilihan dropdown';
+        case 'toggle':
+            return 'Toggle Ya / Tidak';
+        case 'textarea':
+            return 'Jawaban panjang';
+        case 'upload':
+            return 'Unggah berkas';
+        case 'table':
+            return (field.columns || []).map((column) => column.id).join(' | ');
+        case 'chips':
+            return 'Pilihan ganda';
+        case 'declaration':
+            return 'Centang pernyataan';
+        default:
+            return 'Jawaban singkat';
+    }
+}
+
+async function generatePublicLink() {
+    if (!linkFptk.value) return;
+    isGeneratingLink.value = true;
+    linkError.value = '';
+    linkCopied.value = false;
+    try {
+        const res = await axios.post(route('admin.flks.public-link'), {
+            position_applied: linkPosition.value || null,
+            fields: selectedFields.value,
+            id_fptk: linkFptk.value.id,
+            nomor_fptk: linkFptk.value.requisition_number || linkFptk.value.code,
+        });
+        generatedLink.value = res.data;
+    } catch (e) {
+        linkError.value = e?.response?.data?.message || 'Gagal membuat link publik.';
+    } finally {
+        isGeneratingLink.value = false;
+    }
+}
+
+async function copyGeneratedLink() {
+    if (!generatedLink.value?.url) return;
+    try {
+        await navigator.clipboard.writeText(generatedLink.value.url);
+        linkCopied.value = true;
+    } catch (e) {
+        linkCopied.value = false;
+    }
 }
 
 function formatDate(dateStr) {
@@ -96,12 +217,16 @@ function formatDate(dateStr) {
 
 // Helper format status dinamis sesuai level approval
 function formatStatus(item) {
-    const s = String(item?.status || '');
-    if (s.toLowerCase().startsWith('waiting for')) {
+    const s = String(item?.status || '').toLowerCase();
+    if (s.startsWith('waiting for')) {
         const step = item?.current_step || 1;
         return `Waiting for Approval ${step}`;
     }
     return item?.status || '-';
+}
+
+function isFullyApproved(item) {
+    return String(item?.status || '').toLowerCase() === 'approved';
 }
 
 // Helper badge status
@@ -158,28 +283,13 @@ function getStatusClass(st) {
                 </Link>
             </div>
 
-            <!-- Card Utama Konten -->
-            <div class="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs p-5">
-                <!-- Filter bar -->
-                <div class="flex flex-col sm:flex-row items-center gap-3 mb-5">
-                    <!-- Search Input -->
-                    <div class="relative w-full sm:w-80">
-                        <span class="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-slate-400">
-                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                            </svg>
-                        </span>
-                        <input
-                            v-model="search"
-                            type="text"
-                            placeholder="Search by requester name..."
-                            class="w-full pl-9 pr-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-hidden focus:ring-1 focus:ring-primary focus:border-primary"
-                            @input="onSearchInput"
-                        />
-                    </div>
-
-                    <!-- Status Dropdown -->
+            <!-- Filter bar -->
+            <Card padding="sm">
+                <div class="flex flex-col sm:flex-row sm:items-center gap-3">
                     <div class="w-full sm:w-72">
+                        <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                            Filter Status
+                        </label>
                         <SearchableSelect
                             v-model="status"
                             :options="statusOptions"
@@ -190,222 +300,140 @@ function getStatusClass(st) {
                         />
                     </div>
                 </div>
+            </Card>
 
-                <!-- Table -->
-                <div class="overflow-x-auto border border-slate-100 dark:border-slate-800 rounded-lg">
-                    <table class="w-full text-left border-collapse text-xs">
-                        <thead>
-                            <tr class="border-b border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 text-slate-400 font-bold uppercase text-2xs tracking-wider">
-                                <th class="py-3 px-4 w-12 text-center">NO</th>
-                                <th class="py-3 px-4">NO REQUISITION</th>
-                                <th class="py-3 px-4">REQUEST DATE</th>
-                                <th class="py-3 px-4">REQUESTER</th>
-                                <th class="py-3 px-4">POSITION</th>
-                                <th class="py-3 px-4 text-center">STATUS</th>
-                                <th class="py-3 px-4 text-center w-28">ACTIONS</th>
-                            </tr>
-                        </thead>
-                        <tbody class="divide-y divide-slate-100 dark:divide-slate-800/60 text-slate-700 dark:text-slate-200">
-                            <tr
-                                v-for="(item, index) in items.data"
-                                :key="item.id"
-                                class="hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors"
-                            >
-                                <td class="py-3.5 px-4 text-center font-medium text-slate-400">
-                                    {{ (items.current_page - 1) * items.per_page + index + 1 }}
-                                </td>
-                                <td class="py-3.5 px-4 font-semibold text-slate-900 dark:text-white">
-                                    <Link :href="route('admin.fptks.show', item.id)" class="hover:text-primary dark:hover:text-slate-300 transition-colors">
-                                        {{ item.requisition_number || item.code }}
-                                    </Link>
-                                    <div v-if="item.requisition_objectives === 'Replacement' && item.replaced_employee_name" class="text-3xs text-slate-400 mt-0.5">
-                                        Repl: {{ item.replaced_employee_name }}
-                                    </div>
-                                </td>
-                                <td class="py-3.5 px-4 text-slate-600 dark:text-slate-300">
-                                    {{ formatDate(item.request_date) }}
-                                </td>
-                                <td class="py-3.5 px-4 font-medium text-slate-800 dark:text-slate-200">
-                                    {{ item.requester_name || '-' }}
-                                    <div class="text-3xs text-slate-400">{{ item.department_name || '-' }}</div>
-                                </td>
-                                <td class="py-3.5 px-4 text-slate-600 dark:text-slate-300">
-                                    <span class="font-medium text-slate-800 dark:text-slate-200">{{ item.position }}</span>
-                                    <div class="text-3xs text-slate-400">{{ item.job_level }} &bull; {{ item.employment_status }}</div>
-                                </td>
-                                <td class="py-3.5 px-4 text-center">
-                                    <span
-                                        :class="[
-                                            'inline-block px-3 py-1 rounded-md text-xs font-semibold border',
-                                            getStatusClass(formatStatus(item))
-                                        ]"
-                                    >
-                                        {{ formatStatus(item) }}
-                                    </span>
-                                </td>
-                                <td class="py-3.5 px-4 text-center">
-                                    <div class="flex items-center justify-center gap-1.5">
-                                        <!-- Tombol Proses FPTK untuk data lanjutan evaluasi yang statusnya Belum Diproses -->
-                                        <Link
-                                            v-if="item.status === 'Belum Diproses'"
-                                            :href="route('admin.fptks.edit', item.id)"
-                                            class="inline-flex items-center gap-1 px-2.5 py-1.5 bg-primary hover:bg-primary-hover dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 rounded-lg text-2xs font-bold transition-colors shadow-xs"
-                                            title="Proses & Lengkapi FPTK"
-                                        >
-                                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                                            </svg>
-                                            Proses FPTK
-                                        </Link>
+            <DataTable
+                :items="items"
+                :searchFields="['code', 'requisition_number', 'requester_name', 'position', 'department_name', 'replaced_employee_name']"
+                placeholder="Cari requester, posisi, nomor requisition..."
+            >
+                <template #table-header>
+                    <tr class="text-left text-xs uppercase font-bold bg-slate-50 dark:bg-slate-900/70 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                        <th class="py-3 px-4 w-12 text-center">NO</th>
+                        <th class="py-3 px-4">NO REQUISITION</th>
+                        <th class="py-3 px-4">REQUEST DATE</th>
+                        <th class="py-3 px-4">REQUESTER</th>
+                        <th class="py-3 px-4">POSITION</th>
+                        <th class="py-3 px-4 text-center">STATUS</th>
+                        <th class="py-3 px-4 text-center w-48">ACTIONS</th>
+                    </tr>
+                </template>
 
-                                        <template v-else>
-                                            <!-- Approval Log History Button -->
-                                            <button
-                                                type="button"
-                                                title="Riwayat Approval"
-                                                class="p-1.5 text-amber-600 hover:text-amber-700 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 rounded-md transition-colors"
-                                                @click="openLogs(item.id)"
-                                            >
-                                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-                                                </svg>
-                                            </button>
-
-                                            <!-- Edit / View Button -->
-                                            <Link
-                                                :href="route('admin.fptks.edit', item.id)"
-                                                title="Edit FPTK"
-                                                class="p-1.5 text-slate-600 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-md transition-colors"
-                                            >
-                                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                                                </svg>
-                                            </Link>
-                                        </template>
-
-                                        <!-- Delete Button (Matching Red Trashcan in Mockup) -->
-                                        <button
-                                            type="button"
-                                            title="Hapus FPTK"
-                                            class="p-1.5 text-red-500 hover:text-red-700 bg-red-50 hover:bg-red-100 dark:bg-red-950/40 dark:text-red-400 border border-red-200 dark:border-red-900/60 rounded-md transition-colors"
-                                            @click="confirmDelete(item)"
-                                        >
-                                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                                            </svg>
-                                        </button>
-                                    </div>
-                                </td>
-                            </tr>
-                            <tr v-if="!items.data || items.data.length === 0">
-                                <td colspan="7" class="py-8 text-center text-slate-400 dark:text-slate-500 text-xs">
-                                    Tidak ada data FPTK ditemukan.
-                                </td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
-
-                <!-- Footer Pagination -->
-                <div class="mt-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
-                    <div class="flex items-center gap-3">
-                        <span>
-                            Showing <strong class="text-slate-800 dark:text-slate-200">{{ items.from || 0 }}</strong> to <strong class="text-slate-800 dark:text-slate-200">{{ items.to || 0 }}</strong> of <strong class="text-slate-800 dark:text-slate-200">{{ items.total }}</strong> FPTK
-                        </span>
-                        <div class="flex items-center gap-1.5">
-                            <span>Rows per page:</span>
-                            <div class="w-20">
-                                <SearchableSelect
-                                    v-model="perPage"
-                                    :options="perPageOptions"
-                                    value-key="value"
-                                    label-key="label"
-                                    @change="applyFilters"
-                                />
+                <template #table-row="{ row: item, index }">
+                    <tr class="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 text-xs transition-colors">
+                        <td class="py-3.5 px-4 text-center font-medium text-slate-400">
+                            {{ (items.current_page - 1) * items.per_page + index + 1 }}
+                        </td>
+                        <td class="py-3.5 px-4 font-semibold text-slate-900 dark:text-white">
+                            <Link :href="route('admin.fptks.show', item.id)" class="hover:text-primary dark:hover:text-slate-300 transition-colors">
+                                {{ item.requisition_number || item.code }}
+                            </Link>
+                            <div v-if="item.requisition_objectives === 'Replacement' && item.replaced_employee_name" class="text-3xs text-slate-400 mt-0.5">
+                                Repl: {{ item.replaced_employee_name }}
                             </div>
-                        </div>
-                    </div>
+                        </td>
+                        <td class="py-3.5 px-4 text-slate-600 dark:text-slate-300">
+                            {{ formatDate(item.request_date) }}
+                        </td>
+                        <td class="py-3.5 px-4 font-medium text-slate-800 dark:text-slate-200">
+                            {{ item.requester_name || '-' }}
+                            <div class="text-3xs text-slate-400">{{ item.department_name || '-' }}</div>
+                        </td>
+                        <td class="py-3.5 px-4 text-slate-600 dark:text-slate-300">
+                            <span class="font-medium text-slate-800 dark:text-slate-200">{{ item.position }}</span>
+                            <div class="text-3xs text-slate-400">{{ item.job_level }} &bull; {{ item.employment_status }}</div>
+                        </td>
+                        <td class="py-3.5 px-4 text-center">
+                            <span
+                                :class="[
+                                    'inline-block px-3 py-1 rounded-md text-xs font-semibold border',
+                                    getStatusClass(formatStatus(item))
+                                ]"
+                            >
+                                {{ formatStatus(item) }}
+                            </span>
+                        </td>
+                        <td class="py-3.5 px-4 text-center">
+                            <div class="flex items-center justify-center gap-1.5">
+                                <!-- Shortcut ke daftar FLK yang sudah terfilter sesuai FPTK -->
+                                <Link
+                                    v-if="hasFlkIndexRoute && isFullyApproved(item)"
+                                    :href="route('admin.flks.index', { id_fptk: item.id, nomor_fptk: item.requisition_number || item.code })"
+                                    title="Lihat Data FLK"
+                                    class="p-1.5 text-sky-600 hover:text-sky-700 bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/40 dark:text-sky-300 border border-sky-200 dark:border-sky-800/60 rounded-md transition-colors"
+                                >
+                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                                    </svg>
+                                </Link>
 
-                    <!-- Links -->
-                    <div class="flex items-center gap-1">
-                        <!-- First Page (<<) -->
-                        <Link
-                            v-if="items.current_page > 1 && items.first_page_url"
-                            :href="items.first_page_url"
-                            title="Halaman Pertama"
-                            aria-label="Halaman Pertama"
-                            class="w-7 h-7 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 text-2xs font-semibold flex items-center justify-center cursor-pointer shadow-2xs"
-                        >
-                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.25" d="M11 19l-7-7 7-7m8 14l-7-7 7-7" />
-                            </svg>
-                        </Link>
-                        <span v-else class="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-slate-400 dark:text-slate-500 text-2xs opacity-50 cursor-not-allowed flex items-center justify-center">
-                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.25" d="M11 19l-7-7 7-7m8 14l-7-7 7-7" />
-                            </svg>
-                        </span>
+                                <!-- Buat link formulir publik FLK untuk FPTK ini -->
+                                <button
+                                    v-if="hasFlkPublicLinkRoute && isFullyApproved(item)"
+                                    type="button"
+                                    title="Buat Link Publik FLK"
+                                    class="p-1.5 text-violet-600 hover:text-violet-700 bg-violet-50 hover:bg-violet-100 dark:bg-violet-950/40 dark:text-violet-300 border border-violet-200 dark:border-violet-800/60 rounded-md transition-colors"
+                                    @click="openPublicLinkModal(item)"
+                                >
+                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
+                                    </svg>
+                                </button>
 
-                        <!-- Prev (<) -->
-                        <Link
-                            v-if="items.prev_page_url"
-                            :href="items.prev_page_url"
-                            title="Halaman Sebelumnya"
-                            aria-label="Halaman Sebelumnya"
-                            class="w-7 h-7 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 text-2xs font-semibold flex items-center justify-center cursor-pointer shadow-2xs"
-                        >
-                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.25" d="M15 19l-7-7 7-7" />
-                            </svg>
-                        </Link>
-                        <span v-else class="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-slate-400 dark:text-slate-500 text-2xs opacity-50 cursor-not-allowed flex items-center justify-center">
-                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.25" d="M15 19l-7-7 7-7" />
-                            </svg>
-                        </span>
+                                <!-- Tombol Proses FPTK untuk data lanjutan evaluasi yang statusnya Belum Diproses -->
+                                <Link
+                                    v-if="item.status === 'Belum Diproses'"
+                                    :href="route('admin.fptks.edit', item.id)"
+                                    class="inline-flex items-center gap-1 px-2.5 py-1.5 bg-primary hover:bg-primary-hover dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 rounded-lg text-2xs font-bold transition-colors shadow-xs"
+                                    title="Proses & Lengkapi FPTK"
+                                >
+                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                                    </svg>
+                                    Proses FPTK
+                                </Link>
 
-                        <span class="w-7 h-7 rounded-lg bg-primary text-white border border-primary dark:bg-slate-100 dark:text-slate-900 font-bold text-2xs shadow-xs flex items-center justify-center">
-                            {{ items.current_page }}
-                        </span>
+                                <template v-else>
+                                    <!-- Approval Log History Button -->
+                                    <button
+                                        type="button"
+                                        title="Riwayat Approval"
+                                        class="p-1.5 text-amber-600 hover:text-amber-700 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 rounded-md transition-colors"
+                                        @click="openLogs(item.id)"
+                                    >
+                                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                        </svg>
+                                    </button>
 
-                        <!-- Next (>) -->
-                        <Link
-                            v-if="items.next_page_url"
-                            :href="items.next_page_url"
-                            title="Halaman Selanjutnya"
-                            aria-label="Halaman Selanjutnya"
-                            class="w-7 h-7 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 text-2xs font-semibold flex items-center justify-center cursor-pointer shadow-2xs"
-                        >
-                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.25" d="M9 5l7 7-7 7" />
-                            </svg>
-                        </Link>
-                        <span v-else class="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-slate-400 dark:text-slate-500 text-2xs opacity-50 cursor-not-allowed flex items-center justify-center">
-                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.25" d="M9 5l7 7-7 7" />
-                            </svg>
-                        </span>
+                                    <!-- Edit / View Button -->
+                                    <Link
+                                        :href="route('admin.fptks.edit', item.id)"
+                                        title="Edit FPTK"
+                                        class="p-1.5 text-slate-600 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-md transition-colors"
+                                    >
+                                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                                        </svg>
+                                    </Link>
+                                </template>
 
-                        <!-- Last Page (>>) -->
-                        <Link
-                            v-if="items.current_page < items.last_page && items.last_page_url"
-                            :href="items.last_page_url"
-                            title="Halaman Terakhir"
-                            aria-label="Halaman Terakhir"
-                            class="w-7 h-7 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 text-2xs font-semibold flex items-center justify-center cursor-pointer shadow-2xs"
-                        >
-                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.25" d="M13 5l7 7-7 7M5 5l7 7-7 7" />
-                            </svg>
-                        </Link>
-                        <span v-else class="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-slate-400 dark:text-slate-500 text-2xs opacity-50 cursor-not-allowed flex items-center justify-center">
-                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.25" d="M13 5l7 7-7 7M5 5l7 7-7 7" />
-                            </svg>
-                        </span>
-                    </div>
-                </div>
-            </div>
+                                <!-- Delete Button (Matching Red Trashcan in Mockup) -->
+                                <button
+                                    type="button"
+                                    title="Hapus FPTK"
+                                    class="p-1.5 text-red-500 hover:text-red-700 bg-red-50 hover:bg-red-100 dark:bg-red-950/40 dark:text-red-400 border border-red-200 dark:border-red-900/60 rounded-md transition-colors"
+                                    @click="confirmDelete(item)"
+                                >
+                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                    </svg>
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                </template>
+            </DataTable>
         </div>
 
         <!-- Modal Riwayat Approval -->
@@ -444,6 +472,167 @@ function getStatusClass(st) {
                     </button>
                 </div>
             </div>
+        </ModalPopUp>
+
+        <!-- Modal Buat Link Publik FLK -->
+        <ModalPopUp
+            :show="showPublicLinkModal"
+            :title="`Buat Link Form Publik FLK (24 Jam)${linkFptk?.requisition_number || linkFptk?.code ? ' - ' + (linkFptk.requisition_number || linkFptk.code) : ''}`"
+            maxWidth="5xl"
+            @close="showPublicLinkModal = false"
+        >
+            <div class="flk-form space-y-4">
+                <div v-if="linkFptk" class="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300">
+                    <div class="font-semibold text-slate-900 dark:text-slate-100">
+                        {{ linkFptk.requisition_number || linkFptk.code }}
+                    </div>
+                    <div class="mt-0.5">
+                        {{ linkFptk.position || '-' }}
+                        <span v-if="linkFptk.requester_name"> &bull; {{ linkFptk.requester_name }}</span>
+                    </div>
+                </div>
+
+                <div>
+                    <InputLabel value="Posisi Dilamar (Opsional)" />
+                    <TextInput
+                        v-model="linkPosition"
+                        placeholder="Misal: Production Engineer"
+                        class="w-full text-xs"
+                    />
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <p class="text-[11px] text-slate-500 dark:text-slate-400">
+                        Pilih field yang tampil pada form publik. Field yang tidak dipilih akan disembunyikan dan tidak wajib diisi.
+                    </p>
+                    <div class="flex items-center gap-2">
+                        <button type="button" class="text-[11px] font-semibold text-primary hover:underline" @click="selectAllFields">
+                            Pilih semua
+                        </button>
+                        <span class="text-slate-300 dark:text-slate-700">|</span>
+                        <button type="button" class="text-[11px] font-semibold text-rose-500 hover:underline" @click="clearAllFields">
+                            Kosongkan
+                        </button>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div class="max-h-[420px] overflow-y-auto pr-1 space-y-3">
+                        <div
+                            v-for="tab in formFields"
+                            :key="tab.key"
+                            class="rounded-xl border border-slate-200 dark:border-slate-800 p-3 space-y-2"
+                        >
+                            <label class="flex items-center gap-2 cursor-pointer">
+                                <input
+                                    type="checkbox"
+                                    class="rounded border-slate-300 dark:border-slate-700 text-primary focus:ring-primary"
+                                    :checked="isTabFullySelected(tab)"
+                                    @change="toggleTab(tab)"
+                                />
+                                <span class="text-xs font-bold text-slate-800 dark:text-slate-100">
+                                    {{ tab.label_id }}
+                                </span>
+                            </label>
+                            <div class="grid grid-cols-1 gap-1.5 pl-6">
+                                <label
+                                    v-for="field in tab.fields"
+                                    :key="field.key"
+                                    class="flex items-start gap-2 cursor-pointer text-[11px] text-slate-600 dark:text-slate-300"
+                                >
+                                    <input
+                                        type="checkbox"
+                                        class="mt-0.5 rounded border-slate-300 dark:border-slate-700 text-primary focus:ring-primary"
+                                        :checked="selectedFields.includes(field.key)"
+                                        @change="toggleField(field.key)"
+                                    />
+                                    <span>
+                                        {{ field.label_id }}
+                                        <span v-if="field.required" class="text-rose-500">*</span>
+                                    </span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="max-h-[420px] overflow-y-auto pr-1 space-y-4 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 p-3">
+                        <div class="flex items-center justify-between">
+                            <span class="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                Pratinjau form publik
+                            </span>
+                            <span class="text-[11px] text-slate-500 dark:text-slate-400">
+                                {{ selectedFields.length }} field
+                            </span>
+                        </div>
+
+                        <p v-if="selectedFields.length === 0" class="text-xs text-slate-500 dark:text-slate-400">
+                            Belum ada field yang dipilih.
+                        </p>
+
+                        <div v-for="tab in previewSections" :key="tab.key" class="space-y-2">
+                            <div class="text-[11px] font-bold text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-800 pb-1">
+                                {{ tab.label_id }}
+                            </div>
+                            <div v-for="field in tab.fields" :key="field.key" class="space-y-1">
+                                <div class="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                                    {{ field.label_id }}
+                                    <span v-if="field.required" class="text-rose-500">*</span>
+                                </div>
+                                <div
+                                    class="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-[10px] text-slate-400 dark:text-slate-500"
+                                    :class="field.type === 'textarea' ? 'h-10' : 'h-6'"
+                                >
+                                    <span v-if="field.type !== 'textarea'">{{ fieldPreviewHint(field) }}</span>
+                                </div>
+                                <div v-if="field.type === 'textarea'" class="text-[10px] text-slate-400 dark:text-slate-500">
+                                    {{ fieldPreviewHint(field) }}
+                                </div>
+                                <div v-else-if="field.type === 'table'" class="text-[10px] text-slate-400 dark:text-slate-500">
+                                    {{ fieldPreviewHint(field) }}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div v-if="linkError" class="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs">
+                    {{ linkError }}
+                </div>
+
+                <div v-if="generatedLink" class="space-y-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    <div class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        Berlaku hingga:
+                        <span class="text-slate-900 dark:text-white">{{ generatedLink.expires_at_human }}</span>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <input
+                            type="text"
+                            readonly
+                            :value="generatedLink.url"
+                            class="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white text-xs px-3 py-2 font-mono"
+                        />
+                        <Button variant="secondary" size="sm" @click="copyGeneratedLink">
+                            {{ linkCopied ? 'Tersalin' : 'Salin' }}
+                        </Button>
+                    </div>
+                </div>
+            </div>
+
+            <template #footer>
+                <div class="flex justify-end gap-2">
+                    <ButtonOutline variant="secondary" size="sm" @click="showPublicLinkModal = false">
+                        Tutup
+                    </ButtonOutline>
+                    <Button
+                        variant="primary"
+                        size="sm"
+                        :disabled="isGeneratingLink || selectedFields.length === 0 || !formFields.length"
+                        @click="generatePublicLink"
+                    >
+                        {{ isGeneratingLink ? 'Membuat...' : 'Buat Link' }}
+                    </Button>
+                </div>
+            </template>
         </ModalPopUp>
     </AuthenticatedLayout>
 </template>

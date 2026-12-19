@@ -8,15 +8,13 @@ use App\Models\GeneralMaster;
 use App\Models\modules\Employee;
 use App\Models\modules\EmployeeEvaluation;
 use App\Models\modules\Fptk;
-use App\Models\modules\TApproval;
-use App\Models\modules\TApprovalLog;
 use App\Services\modules\DakarAviService;
+use App\Services\modules\FlkFormSchema;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -114,6 +112,7 @@ class FptkController extends Controller
                 'per_page' => $perPage,
             ],
             'statusCounts' => $statusCounts,
+            'formFields' => class_exists(FlkFormSchema::class) ? FlkFormSchema::tabs() : [],
         ]);
     }
 
